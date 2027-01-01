@@ -2,11 +2,12 @@
 // Rendering and input live elsewhere; this file only knows the rules of curling.
 
 import {
-  AIM_LIMIT, CENTER_Y, CHARGE_SECONDS, ENDS, FAR_HOG_X, HOUSE, ICE_FRICTION,
-  ICE_FRICTION_SPREAD, SPIN_LIMIT, STONE_R, STONES_PER_END, SWEEP_DRAIN,
-  SWEEP_REGEN, chargeToSpeed,
+  AIM_LIMIT, CENTER_Y, CHARGE_SECONDS, CM_PER_PX, ENDS, FAR_HOG_X,
+  FGZ_PROTECTED_DELIVERIES, HOUSE, ICE_FRICTION, ICE_FRICTION_SPREAD,
+  SPIN_LIMIT, STONE_R, STONES_PER_END, SWEEP_DRAIN, SWEEP_REGEN,
+  chargeToSpeed,
 } from './config.js';
-import { anyMoving, deliverStone, stepPhysics } from './physics.js';
+import { anyMoving, createStone, deliverStone, stepPhysics } from './physics.js';
 import { range } from './random.js';
 
 export const PHASE_AIM = 'aim';
@@ -45,9 +46,83 @@ export function createMatch(next, mode) {
     events: [],           // drained by main for sound: hit / out / score / deliver
     winner: -1,
     shotClock: 0,
+    measure: true,        // the caliper: button distances for the nearest stones
+    tactics: null,        // the skip's board: top candidate shots, from ai.js
+    tacticsKey: '',       // position fingerprint the board was computed for
+    preDelivery: null,    // stone snapshot before this delivery (FGZ ruling)
+    deliveryNumber: 0,    // stones delivered so far this end, for the FGZ rule
+    challenge: null,      // { index, name, goal } in scenario mode
+    shotLog: [],          // one line per settled delivery, newest last
   };
-  startEnd(world, 0);
+  if (mode === 'challenge') startChallenge(world, 0);
+  else startEnd(world, 0);
   return world;
+}
+
+/**
+ * The three scenario challenges: a set position, two stones each to play, and
+ * a stated goal. Glacier throws first, you hold the hammer and the last word.
+ * Keys 1–3 pick a scenario, N moves to the next, R retries the same one.
+ */
+export const CHALLENGES = [
+  {
+    name: 'SCORE TWO',
+    goal: 'Score at least 2 with the hammer',
+    end: 6, scores: [4, 4],
+    stones: [
+      [0, 1006, 396], [1, 1044, 448], [0, 858, 382], [1, 902, 500],
+      [1, 1098, 372], [0, 1120, 472],
+    ],
+    check: (world, result) => result.team === 0 && result.points >= 2,
+  },
+  {
+    name: 'HIT AND STAY',
+    goal: 'Remove Glacier’s shot stone and score',
+    end: 4, scores: [2, 3],
+    stones: [
+      [1, 1014, 410], [0, 972, 466], [1, 862, 386], [0, 1106, 452],
+      [1, 1078, 348],
+    ],
+    check: (world, result) => result.team === 0 && result.points >= 1 &&
+      !world.stones.some((s) => !s.removed && s.team === 1 &&
+        distanceToButton(s) <= HOUSE.r + STONE_R && s.x < HOUSE.x + 30),
+  },
+  {
+    name: 'DRAW THE BUTTON',
+    goal: 'Finish with your stone nearest the button',
+    end: 5, scores: [3, 3],
+    stones: [
+      [1, 1032, 438], [1, 868, 402], [0, 906, 496], [1, 1108, 470],
+      [0, 958, 344],
+    ],
+    check: (world, result) => {
+      const mine = world.stones.filter((s) => !s.removed && s.team === 0);
+      const best = mine.length ? Math.min(...mine.map(distanceToButton)) : 999;
+      return result.team === 0 && best <= 52;
+    },
+  },
+];
+
+/** Set up scenario `index`: preset stones, four thrown each, you to finish. */
+export function startChallenge(world, index) {
+  const scenario = CHALLENGES[((index % CHALLENGES.length) + CHALLENGES.length) % CHALLENGES.length];
+  world.challenge = { index: CHALLENGES.indexOf(scenario), name: scenario.name, goal: scenario.goal };
+  world.end = scenario.end;
+  world.extraEnd = false;
+  world.scores = [...scenario.scores];
+  world.endScores = [];
+  world.winner = -1;
+  startEnd(world, 0); // hammer to Ember; clears the sheet, then we dress it
+  world.thrown = [4, 4];
+  world.deliveryNumber = 8;
+  for (const [team, x, y] of scenario.stones) {
+    const stone = createStone(team, x, y);
+    stone.angle = (x * 7 + y * 3) % 6.28;
+    world.stones.push(stone);
+  }
+  world.tactics = null;
+  world.tacticsKey = '';
+  say(world, `Challenge ${world.challenge.index + 1}: ${scenario.name} — ${scenario.goal}.`);
 }
 
 /** Clear the sheet and set up an end; the hammer team throws last. */
@@ -59,6 +134,10 @@ export function startEnd(world, hammer) {
   world.brushTrail = [];
   world.particles = [];
   world.banner = null;
+  world.deliveryNumber = 0;
+  world.preDelivery = null;
+  world.tactics = null;
+  world.tacticsKey = '';
   world.phase = PHASE_AIM;
   world.ice = {
     friction: ICE_FRICTION + range(world.next, -ICE_FRICTION_SPREAD, ICE_FRICTION_SPREAD),
@@ -80,8 +159,38 @@ export function stonesLeft(world, team) {
 }
 
 export function isAiTurn(world) {
-  return world.mode === 'ai' && currentTeam(world) === 1 &&
+  return (world.mode === 'ai' || world.mode === 'challenge') &&
+    currentTeam(world) === 1 &&
     (world.phase === PHASE_AIM || world.phase === PHASE_CHARGE);
+}
+
+/**
+ * Is this stone a guard protected by the five-rock free guard zone? It rests
+ * between the far hog line and the tee line, outside the house, and fewer
+ * than five stones have been delivered this end.
+ */
+export function isProtectedGuard(world, stone) {
+  return !stone.removed &&
+    world.deliveryNumber < FGZ_PROTECTED_DELIVERIES &&
+    stone.x > FAR_HOG_X && stone.x < HOUSE.x &&
+    distanceToButton(stone) > HOUSE.r + STONE_R;
+}
+
+/** Every protected guard on the sheet right now, for the renderer and AI. */
+export function protectedGuards(world) {
+  return world.stones.filter((s) => isProtectedGuard(world, s));
+}
+
+/**
+ * The caliper: the nearest stones to the button with real distances, so a
+ * close end is measured, not argued. Distances read in centimetres of ice.
+ */
+export function measureStones(world, limit = 4) {
+  return world.stones
+    .filter((s) => !s.removed && distanceToButton(s) <= HOUSE.r + STONE_R)
+    .map((s) => ({ stone: s, team: s.team, px: distanceToButton(s), cm: distanceToButton(s) * CM_PER_PX }))
+    .sort((a, b) => a.px - b.px)
+    .slice(0, limit);
 }
 
 function resetAim(world) {
@@ -118,13 +227,18 @@ export function beginCharge(world) {
 export function releaseDelivery(world) {
   if (world.phase !== PHASE_CHARGE) return null;
   const team = currentTeam(world);
+  // Snapshot the sheet before the delivery: if a protected free guard is
+  // removed, the FGZ ruling restores every stone to exactly this position.
+  world.preDelivery = world.stones.map((s) => ({ id: s.id, x: s.x, y: s.y, removed: s.removed }));
+  world.deliveryNumber++;
   const stone = deliverStone(team, world.aimAngle, chargeToSpeed(world.charge), world.spin);
   world.stones.push(stone);
   world.thrown[team]++;
   world.activeId = stone.id;
   world.phase = PHASE_ROLLING;
   world.sweeping = false;
-  world.brushTrail = [];
+  // The brush trail is not wiped between stones: swept paths stay on the ice
+  // for the whole end, a visible record of every line that was swept.
   world.events.push({ type: 'deliver', team });
   return stone;
 }
@@ -201,8 +315,8 @@ export function stepWorld(world, dt, input) {
   world.sweeping = wantSweep && world.sweepHeat > 0;
   if (world.sweeping) {
     world.sweepHeat = Math.max(0, world.sweepHeat - SWEEP_DRAIN * dt);
-    world.brushTrail.push({ x: active.x, y: active.y, age: 0 });
-    if (world.brushTrail.length > 420) world.brushTrail.shift();
+    world.brushTrail.push({ x: active.x, y: active.y, age: 0, team: active.team });
+    if (world.brushTrail.length > 2400) world.brushTrail.shift();
     spray(world, active.x, active.y, 2, 46);
   } else {
     world.sweepHeat = Math.min(100, world.sweepHeat + SWEEP_REGEN * dt);
@@ -233,6 +347,47 @@ export function stepWorld(world, dt, input) {
 function settleDelivery(world) {
   const active = activeStone(world);
   world.sweeping = false;
+
+  // Five-rock free guard zone: before the sixth delivery, removing an
+  // opponent guard from the zone is a foul — the delivered stone is taken
+  // off and every other stone is restored to where it lay.
+  if (active && world.preDelivery && world.deliveryNumber <= FGZ_PROTECTED_DELIVERIES) {
+    const fouled = world.preDelivery.some((before) => {
+      const stone = world.stones.find((s) => s.id === before.id);
+      if (!stone || stone.team === active.team || before.removed) return false;
+      const wasGuard = before.x > FAR_HOG_X && before.x < HOUSE.x &&
+        Math.hypot(before.x - HOUSE.x, before.y - HOUSE.y) > HOUSE.r + STONE_R;
+      if (!wasGuard) return false;
+      const stillGuard = !stone.removed && stone.x > FAR_HOG_X && stone.x < HOUSE.x &&
+        distanceToButton(stone) > HOUSE.r + STONE_R;
+      return !stillGuard;
+    });
+    if (fouled) {
+      for (const before of world.preDelivery) {
+        const stone = world.stones.find((s) => s.id === before.id);
+        if (stone) { stone.x = before.x; stone.y = before.y; stone.removed = before.removed; stone.vx = 0; stone.vy = 0; stone.moving = false; }
+      }
+      active.removed = true;
+      active.delivered = false;
+      say(world, 'FGZ foul — protected guard removed. Stones restored, delivery taken off.');
+      world.events.push({ type: 'fgz-foul', team: active.team });
+      world.shotLog.push(`FGZ foul by ${active.team === 0 ? 'Ember' : 'Glacier'} — guard restored`);
+      world.preDelivery = null;
+      world.activeId = -1;
+      const doneAfterFoul = world.thrown[0] >= STONES_PER_END && world.thrown[1] >= STONES_PER_END;
+      if (!doneAfterFoul) {
+        world.phase = PHASE_AIM;
+        resetAim(world);
+        world.tactics = null;
+        world.tacticsKey = '';
+      } else {
+        finishEnd(world);
+      }
+      return;
+    }
+  }
+  world.preDelivery = null;
+
   if (active && !active.removed) {
     active.delivered = false;
     // A stone that stops short of the far hog line without touching another is
@@ -244,6 +399,14 @@ function settleDelivery(world) {
     }
   }
   world.activeId = -1;
+  world.tactics = null;
+  world.tacticsKey = '';
+  if (active) {
+    const zone = active.removed ? 'out of play' : houseZone(active);
+    const dist = active.removed ? '' : `, ${(distanceToButton(active) * CM_PER_PX).toFixed(0)} cm from button`;
+    world.shotLog.push(`${active.team === 0 ? 'Ember' : 'Glacier'} stone ${world.thrown[active.team]}: ${zone}${dist}`);
+    if (world.shotLog.length > 24) world.shotLog.shift();
+  }
 
   const done = world.thrown[0] >= STONES_PER_END && world.thrown[1] >= STONES_PER_END;
   if (!done) {
@@ -264,6 +427,22 @@ function finishEnd(world) {
   const { team, points } = scoreEnd(world);
   if (team >= 0) world.scores[team] += points;
   world.endScores.push({ end: world.end, team, points });
+
+  if (world.mode === 'challenge' && world.challenge) {
+    const scenario = CHALLENGES[world.challenge.index];
+    const passed = scenario.check(world, { team, points });
+    const stars = passed ? (points >= 2 ? 3 : 2) : (team === 0 ? 1 : 0);
+    world.phase = PHASE_MATCH_OVER;
+    world.winner = passed ? 0 : 1;
+    world.banner = {
+      title: `${scenario.name} — ${passed ? 'PASSED' : 'NOT THIS TIME'} ${'★'.repeat(stars)}${'☆'.repeat(3 - stars)}`,
+      lines: endTableLines(world),
+      footer: 'N next challenge · R retry · 1–3 pick a scenario',
+    };
+    say(world, passed ? `Challenge passed: ${scenario.goal}.` : `Challenge missed: ${scenario.goal}.`);
+    world.events.push({ type: 'win', team: passed ? 0 : 1 });
+    return;
+  }
 
   const matchDone = world.end >= ENDS && world.scores[0] !== world.scores[1];
   const tiedAtEnd = world.end >= ENDS && world.scores[0] === world.scores[1];
@@ -320,7 +499,8 @@ function endTableLines(world) {
 
 function ageEffects(world, dt) {
   for (const p of world.brushTrail) p.age += dt;
-  world.brushTrail = world.brushTrail.filter((p) => p.age < 7);
+  // Swept paths stay for the whole end (the renderer fades them slowly);
+  // only a new end clears the ice.
   for (const p of world.particles) {
     p.age += dt;
     p.x += p.vx * dt;

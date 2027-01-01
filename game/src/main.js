@@ -6,20 +6,22 @@
 // stages that scene instead of running the loop, paints it twice and sets
 // window.__shotReady for a screenshot.
 
-import { aiWantsSweep, chooseAiShot } from './ai.js';
+import { aiWantsSweep, analyzeTactics, chooseAiShot } from './ai.js';
 import { createAudio } from './audio.js';
 import { TITLE_BUTTONS } from './config.js';
 import {
-  ACTION_CONFIRM, ACTION_FAST, ACTION_HELP, ACTION_MODE, ACTION_MUTE,
-  ACTION_PAUSE, ACTION_RESTART, createInput,
+  ACTION_CONFIRM, ACTION_FAST, ACTION_HELP, ACTION_MEASURE, ACTION_MODE,
+  ACTION_MUTE, ACTION_NEXT, ACTION_PAUSE, ACTION_RESTART, ACTION_SCENARIO,
+  ACTION_TACTICS, createInput,
 } from './input.js';
 import { createRandom } from './random.js';
 import { createRenderer } from './render.js';
 import { stageShot } from './shots.js';
 import {
   PHASE_AIM, PHASE_CHARGE, PHASE_END_BREAK, PHASE_MATCH_OVER, PHASE_ROLLING,
-  activeStone, beginCharge, createMatch, deliverPlanned, isAiTurn,
-  releaseDelivery, setAim, setSpin, skipBreak, stepWorld,
+  activeStone, beginCharge, createMatch, currentTeam, deliverPlanned,
+  isAiTurn, releaseDelivery, setAim, setSpin, skipBreak, startChallenge,
+  stepWorld,
 } from './world.js';
 
 const STEP = 1 / 60;
@@ -36,7 +38,7 @@ const renderer = createRenderer(canvas);
 
 function runShot(name) {
   const world = stageShot(name, seed);
-  const ui = { screen: 'play', paused: false, help: false, fast: false, time: 1.25, mouse: null };
+  const ui = { screen: 'play', paused: false, help: false, fast: false, tactics: true, time: 1.25, mouse: null };
   let painted = 0;
   function paint() {
     renderer.draw(world, ui);
@@ -52,7 +54,7 @@ function runGame() {
   const audio = createAudio();
   let mode = 'ai';
   let world = stageShot('cover', seed); // a living sheet behind the title card
-  const ui = { screen: 'title', paused: false, help: false, fast: false, time: 0, mouse: input.mouse };
+  const ui = { screen: 'title', paused: false, help: false, fast: false, tactics: true, time: 0, mouse: input.mouse };
   let accumulator = 0;
   let last = performance.now();
   let lastMouse = { x: -1, y: -1 };
@@ -63,15 +65,18 @@ function runGame() {
   let aiTimer = 0;
   let announced = '';
 
-  function startMatch(nextMode) {
+  function startMatch(nextMode, scenarioIndex = 0) {
     mode = nextMode;
     world = createMatch(createRandom(seed ^ (Date.now() & 0xffff)), mode);
+    if (mode === 'challenge' && scenarioIndex !== 0) startChallenge(world, scenarioIndex);
     ui.screen = 'play';
     ui.paused = false;
     aiPlan = null;
     aiTimer = 0;
     chargingByHand = false;
-    announce(mode === 'ai' ? 'Match started. You are Ember.' : 'Two-player match started.');
+    announce(mode === 'ai' ? 'Match started. You are Ember.'
+      : mode === 'challenge' ? `Challenge: ${world.challenge.name}. ${world.challenge.goal}.`
+      : 'Two-player match started.');
   }
 
   function announce(text) {
@@ -87,7 +92,18 @@ function runGame() {
     if (actions & ACTION_HELP) ui.help = !ui.help;
     if (actions & ACTION_FAST) ui.fast = !ui.fast;
     if (actions & ACTION_PAUSE && ui.screen === 'play') ui.paused = !ui.paused;
-    if (actions & ACTION_RESTART && ui.screen === 'play') startMatch(mode);
+    if (actions & ACTION_MEASURE) { world.measure = !world.measure; announce(world.measure ? 'Measure on.' : 'Measure off.'); }
+    if (actions & ACTION_TACTICS) { ui.tactics = !ui.tactics; announce(ui.tactics ? 'Tactics board on.' : 'Tactics board off.'); }
+    if (actions & ACTION_RESTART && ui.screen === 'play') {
+      startMatch(mode, mode === 'challenge' && world.challenge ? world.challenge.index : 0);
+    }
+    if (actions & ACTION_NEXT && ui.screen === 'play' && mode === 'challenge') {
+      startMatch('challenge', (world.challenge ? world.challenge.index + 1 : 0));
+    }
+    if (actions & ACTION_SCENARIO && ui.screen === 'play') {
+      const pick = input.takeScenarioPick();
+      if (pick >= 0) startMatch('challenge', pick);
+    }
     if (actions & ACTION_MODE && ui.screen === 'play') startMatch(mode === 'ai' ? '2p' : 'ai');
     if (!(actions & ACTION_CONFIRM)) return;
     audio.unlock();
@@ -195,6 +211,17 @@ function runGame() {
         steps++;
       }
       if (steps === 12) accumulator = 0;
+    }
+    // The skip's board: recompute only when the position actually changes.
+    if (ui.screen === 'play' && ui.tactics &&
+        (world.phase === PHASE_AIM || world.phase === PHASE_CHARGE)) {
+      const key = `${world.end}:${world.thrown.join(',')}:` +
+        world.stones.filter((s) => !s.removed)
+          .map((s) => `${s.team}@${Math.round(s.x)},${Math.round(s.y)}`).join('|');
+      if (key !== world.tacticsKey) {
+        world.tacticsKey = key;
+        world.tactics = analyzeTactics(world, currentTeam(world));
+      }
     }
     drainEvents();
     renderer.draw(world, ui);

@@ -3,6 +3,7 @@
 // brush trail, collision spray and all — so the frame is the game as it truly
 // looks mid-delivery, and the same seed always gives the same picture.
 
+import { analyzeTactics } from './ai.js';
 import { chargeToSpeed } from './config.js';
 import { createStone, deliverStone } from './physics.js';
 import { createRandom } from './random.js';
@@ -28,12 +29,13 @@ function houseCrowd(world) {
   place(world, 0, 1118, 470, 5.1);  // Ember back corner
 }
 
-/** Cover: end five, Ember sweeping a draw toward a crowded house. */
+/** Cover: early end, protected FGZ guards, Ember sweeping a draw home. */
 function stageCover(world) {
-  world.end = 5;
-  world.scores = [5, 3];
+  world.end = 3;
+  world.scores = [2, 1];
   world.hammer = 0;
-  world.thrown = [5, 5];
+  world.thrown = [2, 2];
+  world.deliveryNumber = 4; // five-rock rule still protecting the guards
   houseCrowd(world);
   const stone = deliverStone(0, -0.078, chargeToSpeed(0.30), 1);
   world.stones.push(stone);
@@ -45,7 +47,8 @@ function stageCover(world) {
     stepWorld(world, 1 / 60, { sweep: stone.x > 330 });
   }
   world.sweeping = true;
-  say(world, 'Ember sweeping the draw home — lying one, hammer in hand');
+  world.tactics = analyzeTactics(world, 1);
+  say(world, 'Ember sweeping the draw home — FGZ guards protected, lying one');
   return world;
 }
 
@@ -63,7 +66,9 @@ function stageAim(world) {
   world.charge = 0.31;
   world.spin = 1.25;
   world.aimAngle = -0.088;
-  say(world, 'Aim wide of the guard and let the turn bring it home');
+  world.deliveryNumber = 4;
+  world.tactics = analyzeTactics(world, 0);
+  say(world, 'Skip’s board ranks the calls — aim wide and let the turn bring it home');
   return world;
 }
 
@@ -89,10 +94,16 @@ function stageTakeout(world) {
   world.phase = PHASE_ROLLING;
   world.charge = 0.74;
   for (let i = 0; i < 26; i++) {
-    world.brushTrail.push({ x: 560 + i * 14, y: 372 + i * 0.55, age: (26 - i) * 0.05 });
+    world.brushTrail.push({ x: 560 + i * 14, y: 372 + i * 0.55, age: (26 - i) * 0.05, team: 0 });
   }
+  // An older swept path from earlier in the end, still on the ice.
+  for (let i = 0; i < 30; i++) {
+    world.brushTrail.push({ x: 420 + i * 15, y: 520 - i * 1.4, age: 40 + (30 - i) * 0.05, team: 1 });
+  }
+  world.deliveryNumber = 10;
   for (let i = 0; i < 11; i++) stepWorld(world, 1 / 60, { sweep: false });
-  say(world, 'Takeout! Clean contact.');
+  world.tactics = analyzeTactics(world, 1);
+  say(world, 'Takeout! Clean contact — measure shows who lies shot');
   return world;
 }
 
@@ -115,16 +126,19 @@ function stageScore(world) {
   place(world, 1, 1104, 356, 5.6);
   world.phase = PHASE_END_BREAK;
   world.breakTimer = 999;
+  world.deliveryNumber = 12;
+  world.mode = 'challenge';
+  world.challenge = { index: 0, name: 'SCORE TWO', goal: 'Score at least 2 with the hammer' };
   world.banner = {
-    title: 'END 3 — EMBER SCORES 1',
+    title: 'SCORE TWO — PASSED ★★★',
     lines: [
       { end: 1, ember: '2', glacier: '·' },
       { end: 2, ember: '·', glacier: '2' },
       { end: 3, ember: '1', glacier: '·' },
     ],
-    footer: 'Glacier has the hammer next end',
+    footer: 'N next challenge · R retry · 1–3 pick a scenario',
   };
-  say(world, 'Ember lying one — that is the end');
+  say(world, 'Challenge passed — caliper confirms Ember lying shot');
   return world;
 }
 

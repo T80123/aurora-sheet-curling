@@ -19,6 +19,18 @@ export const STONE_R = 25;
 export const ENDS = 6;
 export const STONES_PER_END = 6;
 
+// Version 2.0 (Round 3): five-rock free guard zone, a measuring caliper, the
+// skip's tactics board, brush trails that stay for the whole end, and three
+// scenario challenges. The free guard zone is the ice between the far hog
+// line and the tee line, outside the house: until five stones have been
+// delivered, a guard resting there may not be removed by the other team.
+export const VERSION = '2.0';
+export const FGZ_PROTECTED_DELIVERIES = 5;
+export const FGZ = { x0: FAR_HOG_X, x1: HOUSE.x };
+// The house is a real 12-foot ring (3.66 m across), which fixes the scale
+// the caliper reads in: one logical pixel is about 1.24 cm of ice.
+export const CM_PER_PX = 366 / (HOUSE.r * 2);
+
 // The two rinks. Ember throws the warm handles, Glacier the cold ones.
 export const TEAMS = [
   { name: 'EMBER', short: 'EMB', handle: '#e2483d', handleDark: '#9c241c', glow: '#ff8a6b' },
@@ -61,6 +73,7 @@ export const SPIN_STEP = 0.25;
 // Title-screen buttons, shared by the renderer (which paints them) and main (which
 // hit-tests clicks against them).
 export const TITLE_BUTTONS = [
-  { id: 'ai', label: 'PLAY vs AI', x: 440, y: 520, w: 190, h: 52 },
-  { id: '2p', label: '2 PLAYERS', x: 650, y: 520, w: 190, h: 52 },
+  { id: 'ai', label: 'PLAY vs AI', x: 352, y: 520, w: 176, h: 52 },
+  { id: '2p', label: '2 PLAYERS', x: 544, y: 520, w: 176, h: 52 },
+  { id: 'challenge', label: 'CHALLENGES', x: 736, y: 520, w: 192, h: 52 },
 ];

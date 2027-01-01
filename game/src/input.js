@@ -10,10 +10,15 @@ export const ACTION_MUTE = 8;
 export const ACTION_HELP = 16;
 export const ACTION_FAST = 32;
 export const ACTION_MODE = 64;
+export const ACTION_MEASURE = 128;   // C: caliper on/off
+export const ACTION_TACTICS = 256;   // V: skip's tactics board on/off
+export const ACTION_NEXT = 512;      // N: next scenario challenge
+export const ACTION_SCENARIO = 1024; // 1–3: pick a scenario (index in scenarioPick)
 
 export function createInput(canvas) {
   const held = new Set();
   let queued = 0;
+  let scenarioPick = -1;
   const mouse = { x: VIEW_W * 0.72, y: CENTER_Y, down: false, seen: false };
 
   function toView(event) {
@@ -47,6 +52,13 @@ export function createInput(canvas) {
     if (key === 'h') queued |= ACTION_HELP;
     if (key === 'f') queued |= ACTION_FAST;
     if (key === 't') queued |= ACTION_MODE;
+    if (key === 'c') queued |= ACTION_MEASURE;
+    if (key === 'v') queued |= ACTION_TACTICS;
+    if (key === 'n') queued |= ACTION_NEXT;
+    if (key === '1' || key === '2' || key === '3') {
+      scenarioPick = Number(key) - 1;
+      queued |= ACTION_SCENARIO;
+    }
     if (key.startsWith('arrow')) event.preventDefault();
   });
   window.addEventListener('keyup', (event) => held.delete(event.key.toLowerCase()));
@@ -77,6 +89,12 @@ export function createInput(canvas) {
       const actions = queued;
       queued = 0;
       return actions;
+    },
+    /** Scenario index chosen with 1–3 since the last call, or -1. */
+    takeScenarioPick() {
+      const pick = scenarioPick;
+      scenarioPick = -1;
+      return pick;
     },
   };
 }

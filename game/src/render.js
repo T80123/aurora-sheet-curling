@@ -6,10 +6,16 @@ import {
   BACK_LINE_X, CENTER_Y, FAR_HOG_X, HACK_X, HOUSE, NEAR_HOG_X, SHEET,
   STONE_R, TEAMS, VIEW_H, VIEW_W, chargeToSpeed,
 } from './config.js';
-import { drawBanner, drawHelp, drawInstruments, drawMessage, drawScoreboard, drawTitle, FONT, roundRect } from './hud.js';
+import {
+  drawBanner, drawHelp, drawInstruments, drawMeasure, drawMessage,
+  drawScoreboard, drawTactics, drawTitle, FONT, roundRect,
+} from './hud.js';
 import { predictedPath } from './physics.js';
 import { createRandom } from './random.js';
-import { PHASE_AIM, PHASE_CHARGE, PHASE_ROLLING, activeStone, countingStones, currentTeam } from './world.js';
+import {
+  PHASE_AIM, PHASE_CHARGE, PHASE_ROLLING, activeStone, countingStones,
+  currentTeam, measureStones, protectedGuards,
+} from './world.js';
 
 export function createRenderer(canvas) {
   const ctx = canvas.getContext('2d');
@@ -33,13 +39,17 @@ export function createRenderer(canvas) {
     ctx.setTransform(scale, 0, 0, scale, ox, oy);
 
     ctx.drawImage(backdrop, 0, 0);
+    drawFreeGuardZone(ctx, world, ui.time);
     drawBrushTrail(ctx, world);
     if (world.phase === PHASE_AIM || world.phase === PHASE_CHARGE) drawAim(ctx, world);
     drawStones(ctx, world, ui.time);
+    drawCaliper(ctx, world);
     drawParticles(ctx, world);
     if (world.sweeping) drawBroom(ctx, world, ui.time);
     drawScoreboard(ctx, world);
     drawInstruments(ctx, world, ui);
+    drawTactics(ctx, world, ui);
+    drawMeasure(ctx, world);
     drawMessage(ctx, world);
     drawBanner(ctx, world);
     if (ui.screen === 'title') drawTitle(ctx, ui);
@@ -241,6 +251,89 @@ function paintHack(ctx) {
   ctx.fillText('HACK', HACK_X - 26, CENTER_Y - 48);
 }
 
+/**
+ * The free guard zone, shaded between hog line and tee line while the
+ * five-rock rule protects guards there; protected guards wear a pulsing
+ * shield ring and an FGZ tag so nobody has to guess what is untouchable.
+ */
+function drawFreeGuardZone(ctx, world, time) {
+  const guards = protectedGuards(world);
+  ctx.save();
+  if (world.deliveryNumber < 5) {
+    ctx.fillStyle = 'rgba(64,180,220,0.13)';
+    ctx.fillRect(FAR_HOG_X, SHEET.y0 + 4, HOUSE.x - FAR_HOG_X, SHEET.y1 - SHEET.y0 - 8);
+    ctx.strokeStyle = 'rgba(64,180,220,0.55)';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([8, 6]);
+    ctx.strokeRect(FAR_HOG_X, SHEET.y0 + 4, HOUSE.x - FAR_HOG_X, SHEET.y1 - SHEET.y0 - 8);
+    ctx.setLineDash([]);
+    ctx.fillStyle = 'rgba(20,80,110,0.85)';
+    ctx.font = `800 15px ${FONT}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('FREE GUARD ZONE · 5-ROCK', (FAR_HOG_X + HOUSE.x) / 2, SHEET.y1 - 24);
+  }
+  for (const guard of guards) {
+    const pulse = 1 + Math.sin(time * 3.6) * 0.06;
+    ctx.strokeStyle = 'rgba(64,200,240,0.95)';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(guard.x, guard.y, (STONE_R + 7) * pulse, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.font = `800 12px ${FONT}`;
+    const w = ctx.measureText('FGZ').width + 14;
+    roundRect(ctx, guard.x - w / 2, guard.y - STONE_R - 26, w, 19, 9);
+    ctx.fillStyle = 'rgba(13,54,78,0.92)';
+    ctx.fill();
+    ctx.fillStyle = '#aeeaff';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('FGZ', guard.x, guard.y - STONE_R - 16);
+  }
+  ctx.restore();
+}
+
+/**
+ * The measuring caliper on the ice: a ruled line from the button to each of
+ * the nearest stones, ticked and labelled with its distance in centimetres.
+ */
+function drawCaliper(ctx, world) {
+  if (!world.measure) return;
+  const measured = measureStones(world, 3);
+  if (!measured.length) return;
+  ctx.save();
+  measured.forEach((entry, i) => {
+    const s = entry.stone;
+    ctx.strokeStyle = i === 0 ? 'rgba(255,207,94,0.95)' : 'rgba(90,120,150,0.75)';
+    ctx.lineWidth = i === 0 ? 2.6 : 1.8;
+    ctx.setLineDash([5, 4]);
+    ctx.beginPath();
+    ctx.moveTo(HOUSE.x, HOUSE.y);
+    ctx.lineTo(s.x, s.y);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    // Caliper jaws at the stone and the button.
+    for (const [px, py] of [[HOUSE.x, HOUSE.y], [s.x, s.y]]) {
+      ctx.beginPath();
+      ctx.arc(px, py, i === 0 ? 6 : 4.5, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    const mx = (HOUSE.x + s.x) / 2;
+    const my = (HOUSE.y + s.y) / 2 - 14;
+    ctx.font = `800 13px ${FONT}`;
+    const label = `${entry.cm.toFixed(1)} cm`;
+    const w = ctx.measureText(label).width + 16;
+    roundRect(ctx, mx - w / 2, my - 11, w, 22, 11);
+    ctx.fillStyle = 'rgba(13,34,54,0.9)';
+    ctx.fill();
+    ctx.fillStyle = i === 0 ? '#ffd98a' : '#d7e6f2';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, mx, my + 1);
+  });
+  ctx.restore();
+}
+
 /** The glossy swept path: a bright ribbon with streaks, fading behind the stone. */
 function drawBrushTrail(ctx, world) {
   const trail = world.brushTrail;
@@ -252,8 +345,11 @@ function drawBrushTrail(ctx, world) {
     const width = [40, 26, 12][pass];
     const alpha = [0.16, 0.22, 0.30][pass];
     for (let i = 1; i < trail.length; i++) {
-      const ageFade = Math.max(0, 1 - trail[i].age / 7);
-      ctx.strokeStyle = `rgba(190,240,255,${alpha * ageFade})`;
+      // Trails stay for the whole end, cooling slowly; each team's swept
+      // paths keep a tint of its handle colour so lines stay attributable.
+      const ageFade = Math.max(0.35, 1 - trail[i].age / 90);
+      const tint = trail[i].team === 0 ? '255,214,190' : '190,232,255';
+      ctx.strokeStyle = `rgba(${tint},${alpha * ageFade})`;
       ctx.lineWidth = width;
       ctx.beginPath();
       ctx.moveTo(trail[i - 1].x, trail[i - 1].y);

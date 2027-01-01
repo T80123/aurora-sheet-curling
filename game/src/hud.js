@@ -2,8 +2,14 @@
 // weight meter with its guard / draw / take-out zones, the turn dial and the
 // sweepers' stamina. Painted in the sport's own spirit — brass, slate and ice.
 
-import { ENDS, STONES_PER_END, TEAMS, TITLE_BUTTONS, VIEW_W } from './config.js';
-import { PHASE_CHARGE, PHASE_ROLLING, currentTeam, stonesLeft } from './world.js';
+import {
+  ENDS, FGZ_PROTECTED_DELIVERIES, STONES_PER_END, TEAMS, TITLE_BUTTONS,
+  VERSION, VIEW_W,
+} from './config.js';
+import {
+  PHASE_CHARGE, PHASE_ROLLING, countingStones, currentTeam, measureStones,
+  protectedGuards, stonesLeft,
+} from './world.js';
 
 export const FONT = '"Avenir Next", "Segoe UI", "Helvetica Neue", Arial, sans-serif';
 
@@ -198,6 +204,120 @@ export function drawInstruments(ctx, world, ui) {
   }
 }
 
+/**
+ * The skip's tactics board (top-left): who is lying what, whether the free
+ * guard zone is still protected, and the top three candidate calls the AI
+ * simulated for the team to throw, with the expected score swing of each.
+ */
+export function drawTactics(ctx, world, ui) {
+  if (!ui.tactics) return;
+  const x = 64;
+  const y = 132;
+  const w = 316;
+  const h = world.challenge ? 196 : 172;
+  panel(ctx, x, y, w, h, 14);
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#ffd98a';
+  ctx.font = `800 16px ${FONT}`;
+  ctx.fillText(world.challenge
+    ? `CHALLENGE ${world.challenge.index + 1} · ${world.challenge.name}`
+    : 'SKIP’S TACTICS BOARD', x + 16, y + 24);
+  ctx.fillStyle = '#8fa6bc';
+  ctx.font = `700 12px ${FONT}`;
+  ctx.textAlign = 'right';
+  ctx.fillText('V', x + w - 14, y + 24);
+  ctx.textAlign = 'left';
+
+  let ly = y + 50;
+  if (world.challenge) {
+    ctx.fillStyle = '#e6eef6';
+    ctx.font = `700 14px ${FONT}`;
+    ctx.fillText(`Goal: ${world.challenge.goal}`, x + 16, ly);
+    ly += 24;
+  }
+  const { team: lyingTeam, stones: lying } = countingStones(world);
+  const guards = protectedGuards(world).length;
+  ctx.font = `700 14px ${FONT}`;
+  ctx.fillStyle = '#b9cbdd';
+  const lyingText = lyingTeam < 0 ? 'House empty — nobody lying'
+    : `${TEAMS[lyingTeam].name} lying ${lying.length}`;
+  ctx.fillText(lyingText, x + 16, ly);
+  ly += 23;
+  ctx.fillStyle = guards > 0 ? '#7fe3ff' : '#8fa6bc';
+  ctx.fillText(world.deliveryNumber < FGZ_PROTECTED_DELIVERIES
+    ? `FGZ protected · ${guards} guard${guards === 1 ? '' : 's'} untouchable`
+    : 'FGZ open — guards may be removed', x + 16, ly);
+  ly += 27;
+
+  if (world.tactics && world.tactics.top.length) {
+    ctx.fillStyle = '#ffd98a';
+    ctx.font = `800 13px ${FONT}`;
+    ctx.fillText(`TOP CALLS FOR ${TEAMS[world.tactics.team].name} (${world.tactics.considered} simulated)`, x + 16, ly);
+    ly += 22;
+    world.tactics.top.forEach((entry, i) => {
+      ctx.fillStyle = i === 0 ? '#f2f6fa' : '#b9cbdd';
+      ctx.font = `${i === 0 ? 800 : 600} 14px ${FONT}`;
+      const swing = entry.expected > 0 ? `+${entry.expected}` : String(entry.expected);
+      ctx.fillText(`${i + 1}. ${entry.label}`, x + 16, ly);
+      ctx.textAlign = 'right';
+      ctx.fillText(`exp ${swing}`, x + w - 16, ly);
+      ctx.textAlign = 'left';
+      ly += 21;
+    });
+  } else {
+    ctx.fillStyle = '#8fa6bc';
+    ctx.font = `600 13px ${FONT}`;
+    ctx.fillText('Reading the house…', x + 16, ly);
+  }
+}
+
+/**
+ * The measuring caliper readout (bottom-left): nearest stones to the button
+ * in centimetres, and the margin between the two teams' best stones.
+ */
+export function drawMeasure(ctx, world) {
+  if (!world.measure) return;
+  const measured = measureStones(world, 4);
+  if (!measured.length) return;
+  const x = 64;
+  const rowH = 21;
+  const h = 66 + measured.length * rowH;
+  const y = 648 - h;
+  panel(ctx, x, y, 316, h, 14);
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#ffd98a';
+  ctx.font = `800 15px ${FONT}`;
+  ctx.fillText('MEASURE — DISTANCE TO BUTTON', x + 16, y + 22);
+  ctx.fillStyle = '#8fa6bc';
+  ctx.font = `700 12px ${FONT}`;
+  ctx.textAlign = 'right';
+  ctx.fillText('C', x + 300, y + 22);
+  ctx.textAlign = 'left';
+  measured.forEach((entry, i) => {
+    const ry = y + 48 + i * rowH;
+    ctx.fillStyle = TEAMS[entry.team].handle;
+    ctx.beginPath();
+    ctx.arc(x + 24, ry, 7, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = i === 0 ? '#f2f6fa' : '#b9cbdd';
+    ctx.font = `${i === 0 ? 800 : 600} 14px ${FONT}`;
+    ctx.fillText(`${i + 1}. ${TEAMS[entry.team].name}`, x + 40, ry);
+    ctx.textAlign = 'right';
+    ctx.fillText(`${entry.cm.toFixed(1)} cm`, x + 300, ry);
+    ctx.textAlign = 'left';
+  });
+  const best = [0, 1].map((team) => measured.find((m) => m.team === team));
+  if (best[0] && best[1]) {
+    const margin = Math.abs(best[0].cm - best[1].cm);
+    const leader = best[0].cm < best[1].cm ? 0 : 1;
+    ctx.fillStyle = TEAMS[leader].glow;
+    ctx.font = `800 13px ${FONT}`;
+    ctx.fillText(`${TEAMS[leader].name} shot by ${margin.toFixed(1)} cm`, x + 16, y + h - 14);
+  }
+}
+
 /** The running commentary line, just above the instruments. */
 export function drawMessage(ctx, world) {
   if (!world.message || world.messageAge > 6) return;
@@ -271,16 +391,16 @@ export function drawTitle(ctx, ui) {
   ctx.textBaseline = 'middle';
   ctx.fillStyle = '#ffd98a';
   ctx.font = `800 58px ${FONT}`;
-  ctx.fillText('AURORA SHEET', VIEW_W / 2, 218);
+  ctx.fillText('AURORA SHEET PRO', VIEW_W / 2, 218);
   ctx.fillStyle = '#b9cbdd';
   ctx.font = `600 20px ${FONT}`;
-  ctx.fillText('Curling under northern lights — six ends, hammer and all', VIEW_W / 2, 262);
+  ctx.fillText(`Curling v${VERSION} — FGZ rules · AI tactics board · measure · challenges`, VIEW_W / 2, 262);
 
   const lines = [
     'Mouse aims · Q / E set the turn · hold SPACE for weight, release to deliver',
-    'While your stone runs, hold SPACE to sweep it longer and straighter',
-    'Nearest stone to the button scores — every stone inside the rival’s best',
-    'F fast-forward · P pause · H help · M mute · R rematch',
+    'Five-rock free guard zone: early guards are untouchable — foul and they return',
+    'Skip’s board ranks every simulated call · caliper measures to the centimetre',
+    'Sweep trails stay all end · F fast · C measure · V tactics · H help · R rematch',
   ];
   ctx.font = `600 17px ${FONT}`;
   ctx.fillStyle = '#e6eef6';
@@ -323,10 +443,14 @@ export function drawHelp(ctx) {
     ['Scoring', 'Only one team scores an end: one per stone nearer than the rival’s best.'],
     ['Hammer', 'Last stone of the end. Score and you give it up; blank and you keep it.'],
     ['Hog line', 'Stop short of the far hog line without touching a stone and it is removed.'],
+    ['FGZ', 'Five-rock rule: guards in the free guard zone cannot be removed early.'],
+    ['Measure', 'C toggles the caliper: button distances in centimetres, shot margin shown.'],
+    ['Tactics', 'V toggles the skip’s board: top simulated calls with expected swing.'],
+    ['Challenge', 'Three scenarios with set positions and goals. 1–3 pick, N next, R retry.'],
     ['Keys', 'F fast-forward · P pause · M mute · R rematch · T two players · H this card.'],
   ];
   lines.forEach(([head, body], i) => {
-    const y = 238 + i * 50;
+    const y = 226 + i * 40;
     ctx.fillStyle = '#ffd98a';
     ctx.font = `800 18px ${FONT}`;
     ctx.fillText(head, 350, y);

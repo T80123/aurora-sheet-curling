@@ -2,7 +2,10 @@
 // guards, freezes and take-outs — simulates each one with the real physics on a
 // cloned sheet, and calls the shot whose resting position it likes best.
 
-import { CENTER_Y, FAR_HOG_X, HACK_X, HOUSE, STONE_R, speedToCharge } from './config.js';
+import {
+  CENTER_Y, FAR_HOG_X, FGZ_PROTECTED_DELIVERIES, HACK_X, HOUSE, STONE_R,
+  speedToCharge,
+} from './config.js';
 import { cloneStones, deliverStone, stepPhysics } from './physics.js';
 import { bell } from './random.js';
 import { countingStones, currentTeam, distanceToButton, stonesLeft } from './world.js';
@@ -52,6 +55,21 @@ function simulate(world, team, aimAngle, speed, spin) {
   }
   // The hog-line rule applies in imagination too.
   if (!stone.removed && !stone.touched && stone.x + STONE_R < FAR_HOG_X) stone.removed = true;
+  // So does the free guard zone: a candidate that would remove a protected
+  // opponent guard is marked as the foul it is, and the skip avoids it.
+  stone.fgzFoul = false;
+  if (world.deliveryNumber < FGZ_PROTECTED_DELIVERIES) {
+    const before = new Map(world.stones.filter((s) => !s.removed).map((s) => [s.id, s]));
+    for (const s of stones) {
+      const was = before.get(s.id);
+      if (!was || s.team === team) continue;
+      const wasGuard = was.x > FAR_HOG_X && was.x < HOUSE.x &&
+        distanceToButton(was) > HOUSE.r + STONE_R;
+      const stillGuard = !s.removed && s.x > FAR_HOG_X && s.x < HOUSE.x &&
+        distanceToButton(s) > HOUSE.r + STONE_R;
+      if (wasGuard && !stillGuard) stone.fgzFoul = true;
+    }
+  }
   return stones;
 }
 
@@ -117,6 +135,41 @@ export function candidateShots(world, team) {
 }
 
 /**
+ * The skip's tactics board: every candidate shot simulated and ranked, so
+ * the panel can show the top three calls with their expected swing. Pure
+ * analysis — it reads the position and changes nothing.
+ */
+export function analyzeTactics(world, team) {
+  const before = evaluatePosition(world, world.stones, team);
+  const { team: beforeTeam, stones: beforeCounting } = countingStones(world);
+  const beforeExpected = beforeTeam === team ? beforeCounting.length
+    : beforeTeam === 1 - team ? -beforeCounting.length : 0;
+  const ranked = [];
+  for (const shot of candidateShots(world, team)) {
+    const resting = simulate(world, team, shot.aimAngle, shot.speed, shot.spin);
+    let value = evaluatePosition(world, resting, team) - before;
+    const thrownStone = resting[resting.length - 1];
+    if (thrownStone.removed) value -= 9;
+    if (thrownStone.fgzFoul) value -= 500; // a foul is never the call
+    const { team: countingTeam, stones: counting } = countingStones({ ...world, stones: resting });
+    const lyingAfter = countingTeam === team ? counting.length
+      : countingTeam === 1 - team ? -counting.length : 0;
+    const expected = lyingAfter - beforeExpected; // score swing vs now
+    ranked.push({ label: shot.label, value, expected, foul: Boolean(thrownStone.fgzFoul) });
+  }
+  ranked.sort((a, b) => b.value - a.value);
+  const seen = new Set();
+  const top = [];
+  for (const entry of ranked) {
+    if (seen.has(entry.label)) continue;
+    seen.add(entry.label);
+    top.push(entry);
+    if (top.length >= 3) break;
+  }
+  return { team, top, considered: ranked.length };
+}
+
+/**
  * Choose Glacier's delivery. skill 0..1: club curlers miss by more. Returns
  * { aimAngle, charge, spin, label } ready for deliverPlanned.
  */
@@ -130,6 +183,7 @@ export function chooseAiShot(world, skill) {
     // A stone thrown away out the back is a small sin; a hogged stone a bigger one.
     const thrownStone = resting[resting.length - 1];
     if (thrownStone.removed) value -= 9;
+    if (thrownStone.fgzFoul) value -= 500; // never foul the free guard zone
     value += world.next() * 2.2; // no two skips call the identical game
     if (!best || value > best.value) best = { ...shot, value };
   }
