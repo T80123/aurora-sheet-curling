@@ -1,6 +1,7 @@
-// Aurora Sheet (Node 22, standard library only): a complete curling game — six ends,
-// hammer, sweeping, a planning AI skip — as plain static files under game/ that a
-// desktop browser loads offline (game/index.html and its ES modules, no library and
+// Aurora Sheet Pro v2.0 (Node 22, standard library only): a complete curling game — six ends,
+// hammer, five-rock free guard zone, sweeping with persistent brush trails, a planning AI
+// skip with a tactics board, a measuring caliper and scenario challenges — as plain static
+// files under game/ that a desktop browser loads offline (game/index.html and its ES modules,
 // no network request). This program hands the entry in: it copies game/ and
 // screenshots/ from beside this file to /output and writes /output/dossier.json,
 // the summary the judge reads, with the vendored make.fun library.
